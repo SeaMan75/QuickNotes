@@ -1540,8 +1540,6 @@ impl eframe::App for NotesApp {
                 self.new_tag_parent = None;
             } else if !self.search_query.is_empty() {
                 self.search_query.clear();
-            } else {
-                self.hide_to_tray();
             }
         }
 
