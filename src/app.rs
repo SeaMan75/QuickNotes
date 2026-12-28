@@ -51,6 +51,7 @@ pub struct NotesApp {
     last_window_rect: Option<egui::Rect>,
     last_editor_cursor: Option<egui::text::CCursorRange>,
     last_cursor_screen_pos: Option<egui::Pos2>,
+    scroll_to_cursor: bool,
 
     slash_selected_idx: usize,
     slash_dismissed_at: Option<usize>,
@@ -116,6 +117,7 @@ impl NotesApp {
             last_window_rect: None,
             last_editor_cursor: None,
             last_cursor_screen_pos: None,
+            scroll_to_cursor: false,
             slash_selected_idx: 0,
             slash_dismissed_at: None,
             inline_tag_popup_open: false,
@@ -1277,6 +1279,7 @@ impl NotesApp {
                             ui.label("🏷");
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut self.inline_tag_input)
+                                    .id(egui::Id::new("inline_tag_text_edit"))
                                     .desired_width(210.0)
                                     .hint_text("Тег или Ветка/Подтег..."),
                             );
@@ -1884,13 +1887,19 @@ impl eframe::App for NotesApp {
                         }
                     }
 
+                    let lock_editor_focus = !self.inline_tag_popup_open;
+                    let visible_height = ui.available_height().max(60.0);
+                    let need_scroll = self.scroll_to_cursor;
+                    self.scroll_to_cursor = false;
+
                     let editor_changed = egui::ScrollArea::vertical()
+                        .id_salt("note_editor_scroll")
                         .show(ui, |ui| {
                             let editor = egui::TextEdit::multiline(&mut self.edit_content)
                                 .id(editor_id)
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(20)
-                                .lock_focus(true)
+                                .lock_focus(lock_editor_focus)
                                 .frame(false)
                                 .layouter(&mut layouter);
 
@@ -1903,6 +1912,59 @@ impl eframe::App for NotesApp {
                                     + cursor_rect.left_bottom().to_vec2()
                                     + egui::vec2(0.0, 4.0);
                                 self.last_cursor_screen_pos = Some(screen_pos);
+
+                                if need_scroll {
+                                    let target_rect = cursor_rect
+                                        .translate(output.galley_pos.to_vec2())
+                                        .expand(8.0);
+                                    ui.scroll_to_rect(target_rect, None);
+                                }
+                            }
+
+                            // Обработка PageUp / PageDown (поддерживает и выделение с Shift)
+                            if output.response.has_focus() && !self.inline_tag_popup_open {
+                                let (page_up, page_down, shift) = ctx.input_mut(|i| {
+                                    let pu = i.key_pressed(egui::Key::PageUp);
+                                    let pd = i.key_pressed(egui::Key::PageDown);
+                                    let sh = i.modifiers.shift;
+                                    (pu, pd, sh)
+                                });
+
+                                if (page_up || page_down) && !changed {
+                                    if let Some(range) = output.cursor_range {
+                                        let cur_rect =
+                                            output.galley.pos_from_cursor(&range.primary);
+                                        let step = (visible_height - 24.0).max(40.0);
+                                        let delta_y = if page_up { -step } else { step };
+                                        let target_pos = egui::vec2(
+                                            cur_rect.center().x,
+                                            (cur_rect.center().y + delta_y)
+                                                .clamp(0.0, output.galley.size().y),
+                                        );
+
+                                        let new_cursor = output.galley.cursor_from_pos(target_pos);
+                                        let new_ccursor = new_cursor.ccursor;
+
+                                        let new_range = if shift {
+                                            egui::text::CCursorRange::two(
+                                                range.secondary.ccursor,
+                                                new_ccursor,
+                                            )
+                                        } else {
+                                            egui::text::CCursorRange::one(new_ccursor)
+                                        };
+
+                                        if let Some(mut state) =
+                                            egui::TextEdit::load_state(ctx, editor_id)
+                                        {
+                                            state.cursor.set_char_range(Some(new_range));
+                                            state.store(ctx, editor_id);
+                                        }
+                                        self.last_editor_cursor = Some(new_range);
+                                        self.scroll_to_cursor = true;
+                                        ctx.request_repaint();
+                                    }
+                                }
                             }
 
                             if !changed && output.response.has_focus() {
