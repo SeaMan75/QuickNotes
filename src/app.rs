@@ -1520,9 +1520,12 @@ impl eframe::App for NotesApp {
         }
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let mut keep_editor_focus = false;
+
             if self.inline_tag_popup_open {
                 self.inline_tag_popup_open = false;
                 self.inline_tag_input.clear();
+                keep_editor_focus = true;
             } else if self.show_settings_window {
                 self.show_settings_window = false;
             } else if self.dragging_note_id.is_some() || self.dragging_tag_id.is_some() {
@@ -1540,6 +1543,12 @@ impl eframe::App for NotesApp {
                 self.new_tag_parent = None;
             } else if !self.search_query.is_empty() {
                 self.search_query.clear();
+            } else if self.selected_note_id.is_some() {
+                keep_editor_focus = true;
+            }
+
+            if keep_editor_focus && self.selected_note_id.is_some() {
+                ctx.memory_mut(|m| m.request_focus(editor_id));
             }
         }
 
