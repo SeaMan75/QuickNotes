@@ -1,4 +1,4 @@
-use eframe::egui::{text::LayoutJob, Color32, FontId, TextFormat};
+use eframe::egui::{Color32, FontId, TextFormat, text::LayoutJob};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Style, Theme, ThemeSet};
 use syntect::parsing::SyntaxSet;
@@ -171,7 +171,7 @@ impl MarkdownHighlighter {
                 if let Some(end) = rest[1..].find('`') {
                     let span_end = 1 + end + 1;
                     let code_span = &rest[..span_end];
-                    if !code_span.contains('\n') {
+                    if !code_span.contains('\n') && end > 0 {
                         job.append(code_span, 0.0, inline_code_format.clone());
                         rest = &rest[span_end..];
                         continue;
@@ -203,6 +203,10 @@ impl MarkdownHighlighter {
                 }
                 job.append("*", 0.0, base_format.clone());
                 rest = &rest[1..];
+            } else {
+                let ch_len = rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                job.append(&rest[..ch_len], 0.0, base_format.clone());
+                rest = &rest[ch_len..];
             }
         }
     }
