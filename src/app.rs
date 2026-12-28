@@ -223,6 +223,11 @@ impl NotesApp {
             self.edit_content = note.content;
             self.is_dirty = false;
             self.current_note_tags = self.db.get_note_tags(note.id).unwrap_or_default();
+
+            if self.settings.last_note_id != Some(note.id) {
+                self.settings.last_note_id = Some(note.id);
+                self.db.save_settings(&self.settings);
+            }
         }
         self.inline_tag_popup_open = false;
         self.inline_tag_input.clear();
@@ -302,6 +307,7 @@ impl NotesApp {
                     self.confirm_delete_tag_id = None;
                     self.confirm_detach_tag_id = None;
                     self.dragging_note_id = None;
+                    self.dragging_tag_id = None;
                     let level = if self.settings.always_on_top {
                         egui::WindowLevel::AlwaysOnTop
                     } else {
@@ -309,10 +315,10 @@ impl NotesApp {
                     };
                     ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
                     ctx.request_repaint();
-                    self.dragging_tag_id = None;
                 }
                 AppSignal::Quit => {
                     self.save_current_if_dirty();
+                    self.save_window_geometry();
                     self.is_quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -1041,7 +1047,7 @@ impl NotesApp {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Text(t) => {
                     let c = t.chars().next()?;
-                    if matches!(c, '`' | 'ё' | 'Ё' | '"' | '\'' | '(' | '[' | '{') {
+                    if matches!(c, '`' | 'ё' | 'Ё' | '"' | '\'' | '(' | '[' | '{' | ' ') {
                         Some(c)
                     } else {
                         None
@@ -1152,6 +1158,37 @@ impl NotesApp {
                 .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
             new_state.store(ctx, editor_id);
             return;
+        }
+
+        // Автозамена заголовков в русской раскладке: №№№ -> ###, №№ -> ##, № -> # (при вводе пробела)
+        if ch == ' ' {
+            let heading_trigger = if before.ends_with("№№№ ") {
+                Some(("№№№ ", "### "))
+            } else if before.ends_with("№№ ") {
+                Some(("№№ ", "## "))
+            } else if before.ends_with("№ ") {
+                Some(("№ ", "# "))
+            } else {
+                None
+            };
+
+            if let Some((trig, repl)) = heading_trigger {
+                let trig_start_byte = cursor_byte - trig.len();
+                let prefix = &self.edit_content[..trig_start_byte];
+                // Срабатывает только если это начало текста или начало новой строки
+                if prefix.is_empty() || prefix.ends_with('\n') {
+                    self.edit_content = format!("{prefix}{repl}{after}");
+                    self.is_dirty = true;
+
+                    let mut new_state = state;
+                    let ccursor = egui::text::CCursor::new(cursor_char_idx);
+                    new_state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
+                    new_state.store(ctx, editor_id);
+                    return;
+                }
+            }
         }
 
         // Парные скобки и кавычки: "", '', (), [], {}

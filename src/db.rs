@@ -206,8 +206,13 @@ impl Database {
         if let Some(h) = s.window_height {
             self.set_setting("window_height", &h.to_string());
         }
-        if let Some(nid) = s.last_note_id {
-            self.set_setting("last_note_id", &nid.to_string());
+        match s.last_note_id {
+            Some(nid) => self.set_setting("last_note_id", &nid.to_string()),
+            None => {
+                let _ = self
+                    .conn
+                    .execute("DELETE FROM settings WHERE key = 'last_note_id'", []);
+            }
         }
     }
 
