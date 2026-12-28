@@ -28,6 +28,7 @@ pub struct AppSettings {
     pub window_y: Option<f32>,
     pub window_width: Option<f32>,
     pub window_height: Option<f32>,
+    pub last_note_id: Option<i64>,
 }
 
 impl Default for AppSettings {
@@ -43,6 +44,7 @@ impl Default for AppSettings {
             window_y: None,
             window_width: None,
             window_height: None,
+            last_note_id: None,
         }
     }
 }
@@ -179,6 +181,9 @@ impl Database {
             window_height: self
                 .get_setting("window_height")
                 .and_then(|v| v.parse().ok()),
+            last_note_id: self
+                .get_setting("last_note_id")
+                .and_then(|v| v.parse().ok()),
         }
     }
 
@@ -200,6 +205,9 @@ impl Database {
         }
         if let Some(h) = s.window_height {
             self.set_setting("window_height", &h.to_string());
+        }
+        if let Some(nid) = s.last_note_id {
+            self.set_setting("last_note_id", &nid.to_string());
         }
     }
 

@@ -126,9 +126,16 @@ impl NotesApp {
             inline_tag_pos: egui::Pos2::ZERO,
         };
 
-        if let Some(first) = app.notes.first().cloned() {
-            app.select_note(first.id);
+        let target_id = app
+            .settings
+            .last_note_id
+            .filter(|&id| app.notes.iter().any(|n| n.id == id))
+            .or_else(|| app.notes.first().map(|n| n.id));
+
+        if let Some(id) = target_id {
+            app.select_note(id);
         }
+
         app
     }
 
@@ -262,13 +269,14 @@ impl NotesApp {
     }
 
     fn save_window_geometry(&mut self) {
+        self.settings.last_note_id = self.selected_note_id;
         if let Some(rect) = self.last_window_rect {
             self.settings.window_x = Some(rect.min.x);
             self.settings.window_y = Some(rect.min.y);
             self.settings.window_width = Some(rect.width());
             self.settings.window_height = Some(rect.height());
-            self.db.save_settings(&self.settings);
         }
+        self.db.save_settings(&self.settings);
     }
 
     fn hide_to_tray(&mut self) {
@@ -1248,6 +1256,7 @@ impl NotesApp {
         }
 
         if open_tag_input {
+            ctx.memory_mut(|m| m.surrender_focus(editor_id));
             self.inline_tag_popup_open = true;
             self.inline_tag_input.clear();
             self.inline_tag_focus = true;
@@ -1255,7 +1264,12 @@ impl NotesApp {
         }
     }
 
-    fn render_inline_tag_popup(&mut self, ctx: &egui::Context, editor_id: egui::Id) {
+    fn render_inline_tag_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        editor_id: egui::Id,
+    ) {
         if !self.inline_tag_popup_open {
             return;
         }
@@ -1263,42 +1277,39 @@ impl NotesApp {
         let mut submit = false;
         let mut cancel = false;
 
-        egui::Area::new(egui::Id::new("slash_tag_input_popup"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(self.inline_tag_pos)
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style())
-                    .fill(egui::Color32::from_rgb(42, 47, 56))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        egui::Color32::from_rgb(100, 165, 235),
-                    ))
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("🏷");
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.inline_tag_input)
-                                    .id(egui::Id::new("inline_tag_text_edit"))
-                                    .desired_width(210.0)
-                                    .hint_text("Тег или Ветка/Подтег..."),
-                            );
-                            if self.inline_tag_focus {
-                                r.request_focus();
-                                self.inline_tag_focus = false;
-                            }
-                            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                submit = true;
-                            }
-                            if ui.small_button("OK").clicked() {
-                                submit = true;
-                            }
-                            if ui.small_button("×").clicked() {
-                                cancel = true;
-                            }
-                        });
-                    });
+        egui::Frame::NONE
+            .fill(egui::Color32::from_rgb(45, 52, 64))
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                egui::Color32::from_rgb(95, 155, 225),
+            ))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("🏷 Тег для заметки:");
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.inline_tag_input)
+                            .desired_width(240.0)
+                            .hint_text("Имя или Ветка/Подтег..."),
+                    );
+                    if self.inline_tag_focus {
+                        r.request_focus();
+                        self.inline_tag_focus = false;
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                    if ui.small_button("OK").clicked() {
+                        submit = true;
+                    }
+                    if ui.small_button("×").clicked() {
+                        cancel = true;
+                    }
+                });
             });
+
+        ui.add_space(4.0);
 
         if cancel {
             self.inline_tag_popup_open = false;
@@ -1407,6 +1418,8 @@ impl eframe::App for NotesApp {
             }
         });
 
+        let editor_id = egui::Id::new("note_content_editor");
+
         self.handle_signals(ctx);
 
         self.handle_zoom(ctx);
@@ -1448,7 +1461,7 @@ impl eframe::App for NotesApp {
             }
         }
 
-        // ================= ВЕРХНЯЯ ПАНЕЛЬ: ФИЛЬТР И ТЕГИ ЗАМЕТКИ =================
+        // ================= ВЕРХНЯЯ ПАНЕЛЬ: ТЕГИ ЗАМЕТКИ =================
         let active_filter_tag = self
             .selected_tag_filter
             .and_then(|tid| self.tags.iter().find(|t| t.id == tid).cloned());
@@ -1464,7 +1477,7 @@ impl eframe::App for NotesApp {
         };
         assigned_tags.sort_by(|a, b| a.name.cmp(&b.name));
 
-        if active_filter_tag.is_some() || !assigned_tags.is_empty() {
+        if !assigned_tags.is_empty() {
             egui::TopBottomPanel::top("top_tags_panel")
                 .resizable(false)
                 .show(ctx, |ui| {
@@ -1472,124 +1485,92 @@ impl eframe::App for NotesApp {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
 
-                        if let Some(t) = active_filter_tag {
-                            ui.label(
-                                egui::RichText::new("Фильтр:")
-                                    .color(egui::Color32::from_rgb(150, 165, 185)),
-                            );
-                            let chip = egui::Button::new(
-                                egui::RichText::new(format!("{}  ×", t.name))
-                                    .color(egui::Color32::from_rgb(165, 215, 255))
-                                    .strong(),
-                            )
-                            .fill(egui::Color32::from_rgb(45, 75, 110))
-                            .stroke(egui::Stroke::new(
-                                1.0_f32,
-                                egui::Color32::from_rgb(85, 140, 200),
-                            ))
-                            .corner_radius(egui::CornerRadius::same(12));
+                        ui.label(
+                            egui::RichText::new("Теги:")
+                                .color(egui::Color32::from_rgb(150, 165, 185)),
+                        );
+                        for tag in assigned_tags {
+                            let is_active_filter = self.selected_tag_filter == Some(tag.id);
+                            let is_confirming = self.confirm_detach_tag_id == Some(tag.id);
 
-                            if ui
-                                .add(chip)
-                                .on_hover_text("Сбросить фильтр по тегу")
-                                .clicked()
-                            {
-                                self.apply_tag_filter(None);
-                            }
+                            egui::Frame::NONE
+                                .fill(if is_active_filter {
+                                    egui::Color32::from_rgb(55, 95, 140)
+                                } else {
+                                    egui::Color32::from_rgb(52, 58, 70)
+                                })
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    egui::Color32::from_rgb(80, 90, 110),
+                                ))
+                                .corner_radius(egui::CornerRadius::same(12))
+                                .inner_margin(egui::Margin::symmetric(8, 2))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
 
-                            if !assigned_tags.is_empty() {
-                                ui.separator();
-                            }
-                        }
+                                    let name_btn = egui::Button::new(
+                                        egui::RichText::new(&tag.name)
+                                            .color(egui::Color32::from_rgb(220, 230, 242)),
+                                    )
+                                    .frame(false);
 
-                        if !assigned_tags.is_empty() {
-                            ui.label(
-                                egui::RichText::new("Теги:")
-                                    .color(egui::Color32::from_rgb(150, 165, 185)),
-                            );
-                            for tag in assigned_tags {
-                                let is_active_filter = self.selected_tag_filter == Some(tag.id);
-                                let is_confirming = self.confirm_detach_tag_id == Some(tag.id);
-
-                                egui::Frame::NONE
-                                    .fill(if is_active_filter {
-                                        egui::Color32::from_rgb(55, 95, 140)
-                                    } else {
-                                        egui::Color32::from_rgb(52, 58, 70)
-                                    })
-                                    .stroke(egui::Stroke::new(
-                                        1.0_f32,
-                                        egui::Color32::from_rgb(80, 90, 110),
-                                    ))
-                                    .corner_radius(egui::CornerRadius::same(12))
-                                    .inner_margin(egui::Margin::symmetric(8, 2))
-                                    .show(ui, |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-
-                                        let name_btn = egui::Button::new(
-                                            egui::RichText::new(&tag.name)
-                                                .color(egui::Color32::from_rgb(220, 230, 242)),
-                                        )
-                                        .frame(false);
-
-                                        if ui
-                                            .add(name_btn)
-                                            .on_hover_text("Клик — фильтровать по этому тегу")
-                                            .clicked()
-                                        {
-                                            if is_active_filter {
-                                                self.apply_tag_filter(None);
-                                            } else {
-                                                self.apply_tag_filter(Some(tag.id));
-                                            }
-                                        }
-
-                                        let detach_btn = if is_confirming {
-                                            egui::Button::new(
-                                                egui::RichText::new("×?")
-                                                    .color(egui::Color32::WHITE)
-                                                    .strong(),
-                                            )
-                                            .fill(egui::Color32::from_rgb(190, 45, 45))
-                                            .corner_radius(egui::CornerRadius::same(8))
-                                            .small()
+                                    if ui
+                                        .add(name_btn)
+                                        .on_hover_text("Клик — фильтровать по этому тегу")
+                                        .clicked()
+                                    {
+                                        if is_active_filter {
+                                            self.apply_tag_filter(None);
                                         } else {
-                                            egui::Button::new(
-                                                egui::RichText::new("×")
-                                                    .color(egui::Color32::from_rgb(175, 185, 200)),
-                                            )
-                                            .frame(false)
-                                            .small()
-                                        };
+                                            self.apply_tag_filter(Some(tag.id));
+                                        }
+                                    }
 
-                                        let detach_resp = ui
-                                            .add(detach_btn)
-                                            .on_hover_text("Отвязать тег от этой заметки");
+                                    let detach_btn = if is_confirming {
+                                        egui::Button::new(
+                                            egui::RichText::new("×?")
+                                                .color(egui::Color32::WHITE)
+                                                .strong(),
+                                        )
+                                        .fill(egui::Color32::from_rgb(190, 45, 45))
+                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .small()
+                                    } else {
+                                        egui::Button::new(
+                                            egui::RichText::new("×")
+                                                .color(egui::Color32::from_rgb(175, 185, 200)),
+                                        )
+                                        .frame(false)
+                                        .small()
+                                    };
 
-                                        if is_confirming {
-                                            if !detach_resp.has_focus() {
-                                                detach_resp.request_focus();
-                                            }
-                                            if detach_resp.clicked() {
-                                                if let Some(nid) = self.selected_note_id {
-                                                    let _ = self.db.toggle_note_tag(nid, tag.id);
-                                                }
-                                                self.confirm_detach_tag_id = None;
-                                                self.reload_data();
-                                                self.ensure_matching_note_selected();
-                                            } else if detach_resp.lost_focus()
-                                                || ctx.input(|i| {
-                                                    i.pointer.any_click() && !detach_resp.hovered()
-                                                })
-                                            {
-                                                self.confirm_detach_tag_id = None;
-                                            }
-                                        } else if detach_resp.clicked() {
-                                            self.confirm_detach_tag_id = Some(tag.id);
+                                    let detach_resp = ui
+                                        .add(detach_btn)
+                                        .on_hover_text("Отвязать тег от этой заметки");
+
+                                    if is_confirming {
+                                        if !detach_resp.has_focus() {
                                             detach_resp.request_focus();
                                         }
-                                    });
-                            }
+                                        if detach_resp.clicked() {
+                                            if let Some(nid) = self.selected_note_id {
+                                                let _ = self.db.toggle_note_tag(nid, tag.id);
+                                            }
+                                            self.confirm_detach_tag_id = None;
+                                            self.reload_data();
+                                            self.ensure_matching_note_selected();
+                                        } else if detach_resp.lost_focus()
+                                            || ctx.input(|i| {
+                                                i.pointer.any_click() && !detach_resp.hovered()
+                                            })
+                                        {
+                                            self.confirm_detach_tag_id = None;
+                                        }
+                                    } else if detach_resp.clicked() {
+                                        self.confirm_detach_tag_id = Some(tag.id);
+                                        detach_resp.request_focus();
+                                    }
+                                });
                         }
                     });
                     ui.add_space(4.0);
@@ -1617,6 +1598,33 @@ impl eframe::App for NotesApp {
                     }
                     if search_changed {
                         self.ensure_matching_note_selected();
+                    }
+
+                    if let Some(t) = active_filter_tag {
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new("Фильтр:")
+                                .color(egui::Color32::from_rgb(150, 165, 185)),
+                        );
+                        let chip = egui::Button::new(
+                            egui::RichText::new(format!("#{}  ×", t.name))
+                                .color(egui::Color32::from_rgb(165, 215, 255))
+                                .strong(),
+                        )
+                        .fill(egui::Color32::from_rgb(45, 75, 110))
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            egui::Color32::from_rgb(85, 140, 200),
+                        ))
+                        .corner_radius(egui::CornerRadius::same(12));
+
+                        if ui
+                            .add(chip)
+                            .on_hover_text("Сбросить фильтр по тегу")
+                            .clicked()
+                        {
+                            self.apply_tag_filter(None);
+                        }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1784,6 +1792,8 @@ impl eframe::App for NotesApp {
             .frame(editor_frame)
             .show(ctx, |ui| {
                 if self.selected_note_id.is_some() {
+                    self.render_inline_tag_bar(ui, ctx, editor_id);
+
                     let title_resp = ui.add(
                         egui::TextEdit::singleline(&mut self.edit_title)
                             .font(egui::FontId::proportional(self.settings.ui_font_size + 3.0))
@@ -1804,7 +1814,7 @@ impl eframe::App for NotesApp {
                     };
 
                     let prev_content = self.edit_content.clone();
-                    let editor_id = ui.make_persistent_id("note_content_editor");
+                    let editor_id = egui::Id::new("note_content_editor");
 
                     // 1. Проверяем, активно ли меню слеш-команд ДО отрисовки TextEdit,
                     // чтобы перехватить стрелки и Enter до того, как TextEdit вставит перевод строки
@@ -1897,6 +1907,7 @@ impl eframe::App for NotesApp {
                         .show(ui, |ui| {
                             let editor = egui::TextEdit::multiline(&mut self.edit_content)
                                 .id(editor_id)
+                                .interactive(!self.inline_tag_popup_open)
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(20)
                                 .lock_focus(lock_editor_focus)
@@ -1904,6 +1915,7 @@ impl eframe::App for NotesApp {
                                 .layouter(&mut layouter);
 
                             let output = editor.show(ui);
+
                             let changed = output.response.changed();
 
                             if let Some(range) = output.cursor_range {
@@ -2103,10 +2115,6 @@ impl eframe::App for NotesApp {
                             }
                         }
                     }
-
-                    self.render_inline_tag_popup(ctx, editor_id);
-
-                    self.render_inline_tag_popup(ctx, editor_id);
 
                     if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S)) {
                         self.save_current_if_dirty();
