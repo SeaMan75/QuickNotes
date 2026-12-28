@@ -277,6 +277,44 @@ impl NotesApp {
         false
     }
 
+    fn get_tag_full_path(&self, tag_id: i64) -> String {
+        let map: HashMap<i64, (&str, Option<i64>)> = self
+            .tags
+            .iter()
+            .map(|t| (t.id, (t.name.as_str(), t.parent_id)))
+            .collect();
+
+        let mut parts = Vec::new();
+        let mut cur = Some(tag_id);
+        while let Some(id) = cur {
+            if let Some(&(name, parent_id)) = map.get(&id) {
+                parts.push(name);
+                cur = parent_id;
+            } else {
+                break;
+            }
+        }
+        parts.reverse();
+        parts.join("/")
+    }
+
+    fn assign_tag_clean(&mut self, note_id: i64, tag_id: i64) {
+        let parent_map: HashMap<i64, Option<i64>> =
+            self.tags.iter().map(|t| (t.id, t.parent_id)).collect();
+
+        let mut cur = parent_map.get(&tag_id).copied().flatten();
+        while let Some(pid) = cur {
+            if self.current_note_tags.contains(&pid) {
+                let _ = self.db.toggle_note_tag(note_id, pid);
+            }
+            cur = parent_map.get(&pid).copied().flatten();
+        }
+
+        if !self.current_note_tags.contains(&tag_id) {
+            let _ = self.db.toggle_note_tag(note_id, tag_id);
+        }
+    }
+
     fn save_window_geometry(&mut self) {
         self.settings.last_note_id = self.selected_note_id;
         if let Some(rect) = self.last_window_rect {
@@ -398,7 +436,8 @@ impl NotesApp {
 
         let mut direct_match = HashSet::new();
         for t in &self.tags {
-            if t.name.to_lowercase().contains(&q) {
+            let full_path = self.get_tag_full_path(t.id).to_lowercase();
+            if full_path.contains(&q) {
                 direct_match.insert(t.id);
             }
         }
@@ -713,7 +752,11 @@ impl NotesApp {
                 .changed()
             {
                 if let Some(nid) = self.selected_note_id {
-                    let _ = self.db.toggle_note_tag(nid, tag.id);
+                    if checked {
+                        self.assign_tag_clean(nid, tag.id);
+                    } else {
+                        let _ = self.db.toggle_note_tag(nid, tag.id);
+                    }
                     self.reload_data();
                     self.ensure_matching_note_selected();
                 }
@@ -1363,14 +1406,14 @@ impl NotesApp {
 
             if !path.is_empty() {
                 if let Ok(Some(tag_id)) = self.db.get_or_create_tag_path(&path) {
-                    if let Some(nid) = self.selected_note_id {
-                        if !self.current_note_tags.contains(&tag_id) {
-                            let _ = self.db.toggle_note_tag(nid, tag_id);
-                        }
-                    }
                     self.reload_data();
+                    if let Some(nid) = self.selected_note_id {
+                        self.assign_tag_clean(nid, tag_id);
+                        self.reload_data();
+                    }
                 }
             }
+
             ctx.memory_mut(|m| m.request_focus(editor_id));
         }
     }
@@ -1507,16 +1550,16 @@ impl eframe::App for NotesApp {
             .selected_tag_filter
             .and_then(|tid| self.tags.iter().find(|t| t.id == tid).cloned());
 
-        let mut assigned_tags: Vec<TagNode> = if self.selected_note_id.is_some() {
+        let mut assigned_tags: Vec<(TagNode, String)> = if self.selected_note_id.is_some() {
             self.tags
                 .iter()
                 .filter(|t| self.current_note_tags.contains(&t.id))
-                .cloned()
+                .map(|t| (t.clone(), self.get_tag_full_path(t.id)))
                 .collect()
         } else {
             Vec::new()
         };
-        assigned_tags.sort_by(|a, b| a.name.cmp(&b.name));
+        assigned_tags.sort_by(|a, b| a.1.cmp(&b.1));
 
         if !assigned_tags.is_empty() {
             egui::TopBottomPanel::top("top_tags_panel")
@@ -1530,7 +1573,7 @@ impl eframe::App for NotesApp {
                             egui::RichText::new("Теги:")
                                 .color(egui::Color32::from_rgb(150, 165, 185)),
                         );
-                        for tag in assigned_tags {
+                        for (tag, full_path) in assigned_tags {
                             let is_active_filter = self.selected_tag_filter == Some(tag.id);
                             let is_confirming = self.confirm_detach_tag_id == Some(tag.id);
 
@@ -1550,7 +1593,7 @@ impl eframe::App for NotesApp {
                                     ui.spacing_mut().item_spacing.x = 4.0;
 
                                     let name_btn = egui::Button::new(
-                                        egui::RichText::new(&tag.name)
+                                        egui::RichText::new(&full_path)
                                             .color(egui::Color32::from_rgb(220, 230, 242)),
                                     )
                                     .frame(false);
@@ -1642,13 +1685,14 @@ impl eframe::App for NotesApp {
                     }
 
                     if let Some(t) = active_filter_tag {
+                        let filter_path = self.get_tag_full_path(t.id);
                         ui.separator();
                         ui.label(
                             egui::RichText::new("Фильтр:")
                                 .color(egui::Color32::from_rgb(150, 165, 185)),
                         );
                         let chip = egui::Button::new(
-                            egui::RichText::new(format!("#{}  ×", t.name))
+                            egui::RichText::new(format!("#{}  ×", filter_path))
                                 .color(egui::Color32::from_rgb(165, 215, 255))
                                 .strong(),
                         )
