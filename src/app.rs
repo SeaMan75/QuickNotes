@@ -21,6 +21,8 @@ pub struct NotesApp {
     edit_title: String,
     edit_content: String,
     is_dirty: bool,
+    last_edit_time: Option<std::time::Instant>,
+
     current_note_tags: HashSet<i64>,
 
     selected_tag_filter: Option<i64>,
@@ -95,7 +97,9 @@ impl NotesApp {
             edit_title: String::new(),
             edit_content: String::new(),
             is_dirty: false,
+            last_edit_time: None,
             current_note_tags: HashSet::new(),
+
             selected_tag_filter: None,
             filtered_note_ids_by_tag: None,
             search_query: String::new(),
@@ -1839,6 +1843,7 @@ impl eframe::App for NotesApp {
                     );
                     if title_resp.changed() {
                         self.is_dirty = true;
+                        self.last_edit_time = Some(std::time::Instant::now());
                     }
                     ui.separator();
 
@@ -2027,10 +2032,28 @@ impl eframe::App for NotesApp {
 
                     if editor_changed {
                         self.is_dirty = true;
+                        self.last_edit_time = Some(std::time::Instant::now());
                         self.slash_dismissed_at = None;
                         self.handle_editor_autocomplete(ctx, editor_id, &prev_content);
                         if let Some(updated_state) = egui::TextEdit::load_state(ctx, editor_id) {
                             self.last_editor_cursor = updated_state.cursor.char_range();
+                        }
+                    }
+
+                    // Автосохранение через 1 секунду паузы в наборе текста или при потере фокуса окном (клик в трей)
+                    if self.is_dirty {
+                        let lost_window_focus =
+                            ctx.input(|i| !i.viewport().focused.unwrap_or(true));
+                        let idle_elapsed = self
+                            .last_edit_time
+                            .map(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+                            .unwrap_or(false);
+
+                        if lost_window_focus || idle_elapsed {
+                            self.save_current_if_dirty();
+                            self.last_edit_time = None;
+                        } else {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(500));
                         }
                     }
 

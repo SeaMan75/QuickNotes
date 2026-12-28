@@ -66,6 +66,9 @@ fn main() -> eframe::Result<()> {
         .build()
         .expect("Failed to build tray icon");
 
+    let egui_ctx_holder = std::sync::Arc::new(std::sync::OnceLock::<egui::Context>::new());
+    let egui_ctx_for_menu = std::sync::Arc::clone(&egui_ctx_holder);
+
     let tx_menu = tx.clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == show_id {
@@ -74,8 +77,11 @@ fn main() -> eframe::Result<()> {
         } else if event.id == quit_id {
             hotkey::wake_window_native();
             let _ = tx_menu.send(hotkey::AppSignal::Quit);
+            if let Some(ctx) = egui_ctx_for_menu.get() {
+                ctx.request_repaint();
+            }
             std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(400));
+                std::thread::sleep(std::time::Duration::from_millis(800));
                 std::process::exit(0);
             });
         }
@@ -123,6 +129,7 @@ fn main() -> eframe::Result<()> {
         hotkey::WINDOW_TITLE,
         options,
         Box::new(move |cc| {
+            let _ = egui_ctx_holder.set(cc.egui_ctx.clone());
             setup_fonts(&cc.egui_ctx);
             setup_dark_gray_theme(&cc.egui_ctx);
             Ok(Box::new(NotesApp::new(
